@@ -1,4 +1,5 @@
 import type { RevealDeps, ApiResult, OpeningRecord } from "./types";
+import { safeWrapPreview, sanitizeReturnedDesign } from "./wrapPreview";
 
 const clock = (deps: RevealDeps): Date => (deps.now ?? (() => new Date()))();
 const getNow = (deps: RevealDeps): string => clock(deps).toISOString();
@@ -88,6 +89,18 @@ export async function getGift(
     ? await deps.storage.createPresignedGetUrl(card.audioKey, 300)
     : null;
 
+  // Design and decoration pictures are returned only after requireUnlocked succeeds.
+  const design = sanitizeReturnedDesign(card.design ?? null);
+  const decorUrls: Record<string, string> = {};
+  if (design && typeof design === 'object') {
+    const keys = pictureKeysFromDesign(design);
+    for (const key of keys) {
+      if (key.startsWith(`rooms/${roomId}/${card.assignmentId}/`)) {
+        decorUrls[key] = await deps.storage.createPresignedGetUrl(key, 300);
+      }
+    }
+  }
+
   // Lets a refreshed page, or a second device, resume after "open envelope".
   const opening = await deps.repo.getOpening(roomId, recipientId);
   const opened = !!opening && opening.assignmentId === assignment.assignmentId;
@@ -102,8 +115,53 @@ export async function getGift(
       audioUrl,
       sealedAt: card.sealedAt,
       opened,
-      openedAt: opened ? opening!.openedAt : null
+      openedAt: opened ? opening!.openedAt : null,
+      design,
+      decorUrls,
     }
+  };
+}
+
+function pictureKeysFromDesign(design: object): string[] {
+  const record = design as { items?: Array<{ t?: string; v?: string }>; wrap?: { items?: Array<{ t?: string; v?: string }> } };
+  const items = [...(Array.isArray(record.items) ? record.items : []), ...(Array.isArray(record.wrap?.items) ? record.wrap.items : [])];
+  return items.filter((item) => item?.t === 'pic' && typeof item.v === 'string').map((item) => item.v as string);
+}
+
+// GET /rooms/{id}/me/wrap
+// Pre-reveal wrapping only. Letter, card, sender and private assets stay on the server.
+export async function getWrapPreview(
+  deps: RevealDeps,
+  roomId: string,
+  recipientId: string
+): Promise<ApiResult> {
+  const meta = await deps.repo.getRoomMeta(roomId);
+  if (!meta) return error(404, "Room not found.");
+  if (meta.phase !== "DRAWN" && meta.phase !== "REVEALED") {
+    return error(409, "Names have not been drawn yet.", { code: "NOT_DRAWN" });
+  }
+
+  const assignment = await deps.repo.getRecipientAssignment(roomId, recipientId);
+  if (!assignment) {
+    return error(404, "No gift assignment found.", { code: "NO_ASSIGNMENT" });
+  }
+
+  const card = await deps.repo.getCard(roomId, assignment.assignmentId);
+  if (
+    !card ||
+    card.status !== "SEALED" ||
+    card.recipientId !== recipientId ||
+    card.assignmentId !== assignment.assignmentId
+  ) {
+    return error(404, "Your gift is still being wrapped.", { code: "NOT_SEALED" });
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      sealed: true,
+      wrap: safeWrapPreview(card.design ?? null),
+    },
   };
 }
 

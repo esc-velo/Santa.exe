@@ -1,431 +1,263 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from 'react';
+import { CARD } from '../../design/paperArt';
+import { CardCover, Countdown, DecorLayer, GiftParcel } from '../../design/Drawn';
+import { INKS, LETTER_FONTS, defaultDesign, letterSize, readDesign, readWrapPreview, shownTitle } from '../../design/giftDesign';
+import type { RevealGift, RevealStatus } from './types';
+import { getMyGift, getMySignature, getMyWrapPreview, getRevealStatus, openMyGift, readStage, saveStage, RevealApiError } from './services/revealAPI';
+import { TearPaper, unwrapTear } from './TearPaper';
 
-import type { RevealGift, RevealStatus } from "./types";
+const describe = (e: unknown) => e instanceof RevealApiError && e.status === 401 ? 'Your session expired. Please sign in again.' : e instanceof Error ? e.message : 'Something went wrong. Please try again.';
+const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-import {
-  getRevealStatus,
-  getMyGift,
-  openMyGift,
-  getMySignature,
-  readStage,
-  saveStage,
-  RevealApiError,
-} from "./services/revealAPI";
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const describe = (e: unknown) =>
-  e instanceof RevealApiError && e.status === 401
-    ? "Your session expired. Please sign in again."
-    : e instanceof Error
-      ? e.message
-      : "Something went wrong. Please try again.";
-
-function Snow() {
-  return (
-    <div aria-hidden="true">
-      {Array.from({ length: 28 }, (_, i) => (
-        <span
-          key={i}
-          className="snowflake"
-          style={{
-            left: `${(i * 37) % 100}%`,
-            fontSize: `${10 + ((i * 7) % 14)}px`,
-            animationDuration: `${7 + ((i * 3) % 7)}s`,
-            animationDelay: `${-((i * 5) % 9)}s`,
-            ["--drift" as string]: `${((i % 5) - 2) * 24}px`,
-          }}
-        >
-          ❄
-        </span>
-      ))}
-    </div>
-  );
-}
-
-export function RevealRoom({ roomId }: { roomId: string }) {
+export function RevealRoom({ roomId, userId, onBack }: { roomId: string; userId: string; onBack?: () => void }) {
   const [status, setStatus] = useState<RevealStatus | null>(null);
   const [serverOffset, setServerOffset] = useState(0);
   const [remaining, setRemaining] = useState(Number.POSITIVE_INFINITY);
-
   const [gift, setGift] = useState<RevealGift | null>(null);
-  const [giftState, setGiftState] = useState<"checking" | "wrapping" | "ready">("checking");
-  const [stage, setStage] = useState(() => readStage(roomId));
-  const [sender, setSender] = useState("");
-  const [flipped, setFlipped] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const [busy, setBusy] = useState(false);
-
+  const [previewWrap, setPreviewWrap] = useState(() => defaultDesign().wrap);
+  const [giftState, setGiftState] = useState<'checking' | 'wrapping' | 'ready'>('checking');
+  const [stage, setStage] = useState(() => readStage(roomId, userId));
+  const [sender, setSender] = useState('');
+  const [guess, setGuess] = useState('');
+  const [turned, setTurned] = useState(false);
+  const [mute, setMute] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [fatal, setFatal] = useState("");
-  const [error, setError] = useState("");
-  const refreshing = useRef(false);
+  const [fatal, setFatal] = useState('');
+  const [error, setError] = useState('');
+  const [pull, setPull] = useState(0);
+  const pullRef = useRef(0);
+  const tearHost = useRef<HTMLDivElement>(null);
+  const audio = useRef<AudioContext | null>(null);
 
-  // ---- Room status: poll every 5 s, and re-sync to the SERVER clock each time.
   useEffect(() => {
     let alive = true;
-
     async function poll(first: boolean) {
       try {
-        const s = await getRevealStatus(roomId);
+        const next = await getRevealStatus(roomId);
         if (!alive) return;
-        setStatus(s);
-        setServerOffset(new Date(s.serverTime).getTime() - Date.now());
-        setFatal("");
+        setStatus(next);
+        setServerOffset(new Date(next.serverTime).getTime() - Date.now());
+        setFatal('');
       } catch (e) {
-        if (alive && (first || (e instanceof RevealApiError && e.status === 403))) {
-          setFatal(describe(e));
-        }
-        // otherwise keep the last good status
+        if (alive && (first || (e instanceof RevealApiError && e.status === 403))) setFatal(describe(e));
       } finally {
         if (alive && first) setLoading(false);
       }
     }
-
     void poll(true);
-    const id = setInterval(() => void poll(false), 5000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
+    const id = window.setInterval(() => void poll(false), 5000);
+    return () => { alive = false; window.clearInterval(id); };
   }, [roomId]);
 
-  // ---- Countdown from the server-clock offset (the device clock is never trusted).
   useEffect(() => {
     if (!status) return;
-    const tick = () =>
-      setRemaining(Math.max(0, new Date(status.revealAt).getTime() - (Date.now() + serverOffset)));
+    const tick = () => setRemaining(Math.max(0, new Date(status.revealAt).getTime() - (Date.now() + serverOffset)));
     tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
   }, [status, serverOffset]);
 
-  const notDrawn = status?.phase === "LOBBY";
-  const unlocked = !!status && !notDrawn && (status.phase === "REVEALED" || remaining <= 0);
-  const giftReady = giftState === "ready";
+  const notDrawn = status?.phase === 'LOBBY';
+  const unlocked = !!status && !notDrawn && (status.phase === 'REVEALED' || remaining <= 0);
 
-  // ---- Once unlocked, ask the server for the gift (it re-checks its own clock).
-  //      "Still being wrapped" keeps retrying until the Secret Santa seals.
   useEffect(() => {
-    if (!unlocked || giftReady) return;
+    if (!status || notDrawn || unlocked) return;
     let alive = true;
+    void getMyWrapPreview(roomId).then(preview => {
+      if (alive) setPreviewWrap(readWrapPreview(preview.wrap));
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [roomId, status, notDrawn, unlocked]);
 
+  useEffect(() => {
+    if (!unlocked || giftState === 'ready') return;
+    let alive = true;
     async function load() {
       try {
         const result = await getMyGift(roomId);
         if (!alive) return;
-
-        if (result.kind === "wrapping") return setGiftState("wrapping");
-        if (result.kind === "locked") return setGiftState("checking");
-
-        const g = result.gift;
-        setGift(g);
-        setGiftState("ready");
-
-        // The server is the source of truth for "opened"; local storage only
-        // remembers how far through the three steps this browser got.
-        const local = readStage(roomId);
-        setStage(g.opened ? Math.max(local, 1) : 0);
-
-        if (g.opened && local >= 3) {
-          const sig = await getMySignature(roomId);
-          if (alive) setSender(sig.senderName);
-        }
+        if (result.kind === 'wrapping') return setGiftState('wrapping');
+        if (result.kind === 'locked') return setGiftState('checking');
+        setGift(result.gift);
+        setGiftState('ready');
+        if (result.gift.opened) setStage(current => Math.max(current, readStage(roomId, userId), 4));
       } catch (e) {
-        if (alive && e instanceof RevealApiError && (e.status === 401 || e.status === 403)) {
-          setFatal(describe(e));
-        }
+        if (alive && e instanceof RevealApiError && (e.status === 401 || e.status === 403)) setFatal(describe(e));
       }
     }
-
     void load();
-    const id = setInterval(() => void load(), 4000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, [roomId, unlocked, giftReady]);
+    const id = window.setInterval(() => void load(), 4000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [roomId, userId, unlocked, giftState]);
 
-  // Flip the sender card a moment after the name arrives.
-  useEffect(() => {
-    if (stage !== 3 || !sender) return;
-    const id = setTimeout(() => setFlipped(true), 600);
-    return () => clearTimeout(id);
-  }, [stage, sender]);
-
-  // Presigned photo/audio links last 5 minutes; fetch fresh ones if one has lapsed.
-  async function refreshGift() {
-    if (refreshing.current) return;
-    refreshing.current = true;
-    try {
-      const r = await getMyGift(roomId);
-      if (r.kind === "ready") setGift(r.gift);
-    } catch {
-      // keep what we have
-    } finally {
-      setTimeout(() => (refreshing.current = false), 5000);
+  function sound(kind: 'ribbon' | 'tear' | 'reveal') {
+    if (mute) return;
+    audio.current ||= new AudioContext();
+    const ctx = audio.current;
+    const t = ctx.currentTime;
+    if (kind === 'reveal') {
+      [523.25, 659.25, 783.99].forEach((f, i) => {
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + i * 0.13); g.gain.exponentialRampToValueAtTime(0.05, t + i * 0.13 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.13 + 1.4);
+        o.connect(g).connect(ctx.destination); o.start(t + i * 0.13); o.stop(t + i * 0.13 + 1.5);
+      });
+      return;
     }
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 0.2, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+    const src = ctx.createBufferSource(); src.buffer = buffer; src.connect(ctx.destination); src.start();
   }
 
-  async function nextStep() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
+  const design = readDesign(gift?.design ?? defaultDesign());
+  const wrap = gift ? design.wrap : previewWrap;
+  const title = shownTitle(gift?.title ?? '', design.cardId, CARD);
+  const font = LETTER_FONTS.find(item => item.id === design.letterFont) ?? LETTER_FONTS[0];
+  const ink = INKS.find(item => item[0] === design.ink)?.[2] ?? '#2a211a';
+  const urls = gift?.decorUrls ?? {};
 
+  async function beginOpen() {
+    setError('');
     try {
-      if (stage === 0) {
-        setOpening(true);
-        await Promise.all([openMyGift(roomId), sleep(1100)]);
-        await refreshGift(); // fresh photo links for the next step
-        setStage(1);
-        saveStage(roomId, 1);
-      } else if (stage === 1) {
-        setStage(2);
-        saveStage(roomId, 2);
-      } else if (stage === 2) {
-        const signature = await getMySignature(roomId);
-        setSender(signature.senderName);
-        setStage(3);
-        saveStage(roomId, 3);
-      }
-    } catch (e) {
-      setOpening(false);
-      setError(describe(e));
-    } finally {
-      setBusy(false);
-    }
+      await openMyGift(roomId);
+      setStage(wrap.ribbon === 'none' ? 2 : 1);
+      saveStage(roomId, userId, 1);
+    } catch (e) { setError(describe(e)); }
   }
 
-  const progress =
-    status && status.totalGifts > 0
-      ? Math.round((status.openedCount / status.totalGifts) * 100)
-      : 0;
-
-  const days = Math.floor(remaining / 86400000);
-  const hours = Math.floor((remaining / 3600000) % 24);
-  const minutes = Math.floor((remaining / 60000) % 60);
-  const seconds = Math.floor((remaining / 1000) % 60);
-
-  if (loading) {
-    return (
-      <main className="min-h-screen grid place-items-center text-pine">
-        <p className="text-xl font-serif">Preparing your Christmas surprise...</p>
-      </main>
-    );
+  async function revealSender() {
+    const name = guess.trim();
+    if (!name) { setError('Type a name first.'); return; }
+    try {
+      const signature = await getMySignature(roomId);
+      setSender(signature.senderName);
+      setTurned(true);
+      setStage(6);
+      saveStage(roomId, userId, 6);
+      sound('reveal');
+    } catch (e) { setError(describe(e)); }
   }
 
-  if (fatal || !status) {
-    return (
-      <main className="min-h-screen grid place-items-center px-6 text-center">
-        <div>
-          <p className="text-ink">{fatal || "Unable to load your Christmas room."}</p>
-          <button
-            className="mt-5 rounded-full bg-pine px-6 py-3 font-semibold text-white"
-            onClick={() => window.location.reload()}
-          >
-            Try again
-          </button>
-        </div>
-      </main>
-    );
+  function saveImage() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 900; canvas.height = 1200;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !gift) return;
+    ctx.fillStyle = '#fffdf8'; ctx.fillRect(0, 0, 900, 1200);
+    ctx.fillStyle = '#8a2a32'; ctx.font = '48px "Mountains of Christmas"'; ctx.textAlign = 'center';
+    ctx.fillText(title, 450, 120);
+    ctx.fillStyle = ink; ctx.font = '36px Caveat'; ctx.textAlign = 'left';
+    gift.letter.split('\n').forEach((line, i) => ctx.fillText(line, 80, 220 + i * 48));
+    const link = document.createElement('a');
+    link.download = 'christmas-card.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
   }
 
-  const stepDots = (
-    <div className="flex justify-center gap-2 mt-2" aria-hidden="true">
-      {[1, 2, 3].map((n) => (
-        <span key={n} className={`h-2 w-8 rounded-full ${n <= stage ? "bg-gold" : "bg-line"}`} />
-      ))}
-    </div>
-  );
+  if (loading) return <main className="sx recv"><p className="d">Preparing your gift…</p></main>;
+  if (fatal || !status) return <main className="sx recv"><p>{fatal || 'Unable to load your room.'}</p><button className="btn secondary" onClick={() => window.location.reload()}>Try again</button></main>;
+
+  const hit = Boolean(sender) && guess.trim().toLowerCase() === sender.trim().toLowerCase();
 
   return (
-    <main className="min-h-screen px-4 py-10 sm:px-8">
-      {stage === 3 && <Snow />}
-
-      <div className="mx-auto max-w-5xl">
-        <header className="text-center mb-10">
-          <p className="text-berry uppercase tracking-[0.3em] text-xs font-bold">A little Christmas magic</p>
-          <h1 className="font-serif text-4xl sm:text-6xl text-pine mt-4">The Christmas Reveal</h1>
-          <p className="text-muted mt-3">Some memories deserve to be unwrapped.</p>
-        </header>
-
-        {/* Countdown */}
-        <section className="bg-pine text-white rounded-3xl p-7 sm:p-10 text-center shadow-xl">
-          <p className="uppercase tracking-[0.25em] text-xs text-amber-200">
-            {notDrawn ? "Waiting for the draw" : unlocked ? "The moment has arrived" : "Until the big reveal"}
-          </p>
-
-          {notDrawn ? (
-            <h2 className="font-serif text-2xl mt-5">Names haven't been drawn yet. Check back soon.</h2>
-          ) : unlocked ? (
-            <h2 className="font-serif text-3xl mt-5">It's time to unwrap your surprise! 🎄</h2>
-          ) : (
-            <div className="grid grid-cols-4 gap-3 mt-7 max-w-xl mx-auto">
-              {(
-                [
-                  [days, "Days"],
-                  [hours, "Hours"],
-                  [minutes, "Minutes"],
-                  [seconds, "Seconds"],
-                ] as const
-              ).map(([value, label]) => (
-                <div key={label} className="bg-white/10 rounded-2xl py-4">
-                  <p className="text-3xl sm:text-4xl font-serif">{String(value).padStart(2, "0")}</p>
-                  <p className="text-xs text-amber-100 mt-2">{label}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Group progress */}
-        <section className="bg-paper border border-line rounded-2xl p-6 mt-6">
-          <div className="flex justify-between items-center mb-3">
-            <h2 className="font-semibold text-ink">Christmas room progress</h2>
-            <span className="text-pine font-bold">
-              {status.openedCount} of {status.totalGifts} gifts opened
-            </span>
-          </div>
-          <div className="h-3 bg-line rounded-full overflow-hidden">
-            <div
-              className="h-full bg-pine rounded-full transition-all duration-500"
-              style={{ width: `${progress}%` }}
-            />
-          </div>
-          <p className="text-muted text-sm mt-3">Every gift holds a different memory. ❤️</p>
-        </section>
-
-        {/* Gift area */}
-        <section className="bg-paper border border-line rounded-3xl mt-6 p-6 sm:p-12 text-center shadow-sm">
-          <p className="text-berry uppercase text-xs tracking-[0.25em] font-bold">Your personal keepsake</p>
-
-          {/* Stage 0: envelope (locked, wrapping, or ready to open) */}
-          {stage === 0 && (
-            <div className="py-10">
-              <div className={`envelope ${opening ? "is-open" : giftReady ? "is-ready" : ""}`} aria-hidden="true">
-                <div className="envelope-back" />
-                <div className="envelope-letter" />
-                <div className="envelope-front" />
-                <div className="envelope-flap" />
-                <div className="envelope-seal">🎄</div>
-              </div>
-
-              <h2 className="font-serif text-3xl text-pine mt-10">
-                {unlocked && giftState === "wrapping" ? "Still being wrapped..." : "A gift made just for you"}
-              </h2>
-
-              <p className="text-muted max-w-md mx-auto mt-4">
-                {unlocked && giftState === "wrapping"
-                  ? "Your Secret Santa hasn't sealed your keepsake yet. This page checks again by itself."
-                  : "Someone has taken the time to collect a memory, write a letter and create something special."}
-              </p>
-
-              <button
-                onClick={nextStep}
-                disabled={!giftReady || busy}
-                className="mt-9 px-9 py-4 rounded-full bg-berry text-white font-semibold hover:bg-red-900 disabled:opacity-40 disabled:cursor-not-allowed transition"
-              >
-                {giftReady ? (busy ? "Opening…" : "Open your envelope ✨") : unlocked ? "Almost ready…" : "Waiting for reveal day"}
-              </button>
-            </div>
-          )}
-
-          {/* Stage 1: photograph */}
-          {stage === 1 && gift && (
-            <div className="py-8 animate-rise" key="stage-1">
-              <p className="text-gold text-sm uppercase tracking-widest">Step 1 of 3</p>
-              {stepDots}
-              <h2 className="font-serif text-3xl text-pine mt-4">A memory captured forever</h2>
-
-              {gift.photoUrl ? (
-                <img
-                  src={gift.photoUrl}
-                  alt="A shared memory"
-                  onError={() => void refreshGift()}
-                  className="polaroid max-h-80 mx-auto mt-7 object-contain"
-                />
-              ) : (
-                <div className="max-w-md mx-auto mt-7 rounded-2xl bg-cream border border-line p-12">
-                  <span className="text-7xl">📸</span>
-                  <p className="text-muted mt-4">This keepsake came without a photograph. The words are the gift.</p>
-                </div>
-              )}
-
-              <button
-                onClick={nextStep}
-                disabled={busy}
-                className="mt-9 px-9 py-4 rounded-full bg-pine text-white font-semibold hover:bg-pine-dark transition disabled:opacity-50"
-              >
-                Read the letter →
-              </button>
-            </div>
-          )}
-
-          {/* Stage 2: letter */}
-          {stage === 2 && gift && (
-            <div className="py-8 animate-rise" key="stage-2">
-              <p className="text-gold text-sm uppercase tracking-widest">Step 2 of 3</p>
-              {stepDots}
-              <h2 className="font-serif text-3xl text-pine mt-4">{gift.title}</h2>
-
-              <div className="max-w-2xl mx-auto bg-cream border border-line rounded-xl p-7 sm:p-10 mt-7 text-left shadow-inner">
-                <p className="font-serif text-xl text-ink leading-9 whitespace-pre-line">{gift.letter}</p>
-                <p className="text-right text-berry text-2xl mt-8 font-hand">With love ❤️</p>
-              </div>
-
-              {gift.audioUrl && (
-                <div className="mt-6">
-                  <p className="text-sm text-muted mb-2">A voice note for you</p>
-                  <audio controls src={gift.audioUrl} onError={() => void refreshGift()} />
-                </div>
-              )}
-
-              <button
-                onClick={nextStep}
-                disabled={busy}
-                className="mt-9 px-9 py-4 rounded-full bg-pine text-white font-semibold hover:bg-pine-dark transition disabled:opacity-50"
-              >
-                {busy ? "Checking the tag…" : "Reveal my Secret Santa 🎅"}
-              </button>
-            </div>
-          )}
-
-          {/* Stage 3: flip the card to see who made it */}
-          {stage === 3 && (
-            <div className="py-12 animate-rise" key="stage-3">
-              <p className="text-gold text-sm uppercase tracking-widest">Step 3 of 3</p>
-              {stepDots}
-              <h2 className="font-serif text-3xl sm:text-4xl text-pine mt-7">Your Secret Santa is...</h2>
-
-              <div className={`flip ${flipped ? "is-flipped" : ""}`}>
-                <div className="flip-inner">
-                  <div className="flip-face bg-pine text-white">
-                    <span className="text-7xl">🎁</span>
-                  </div>
-                  <div className="flip-face flip-back bg-cream border border-gold">
-                    <div>
-                      <p className="font-serif text-4xl text-berry px-4">{sender || "…"}</p>
-                      <p className="text-muted mt-3 px-4">Someone who wanted to make you smile this Christmas. ❤️</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-gold text-lg mt-8">Merry Christmas! ✨</p>
-            </div>
-          )}
-
-          {error && (
-            <p className="text-berry text-sm mt-5" role="alert">
-              {error}
-            </p>
-          )}
-        </section>
-
-        <footer className="text-center text-muted text-sm mt-8">
-          Made with love, memories and a little Christmas magic.
-        </footer>
+    <main className={`sx recv ${turned && hit ? 'right' : ''}`}>
+      <div className="recv-t">
+        <button type="button" className="brand" onClick={onBack}><i className="wax">s</i>santa.exe</button>
+        <button type="button" className="link" aria-pressed={mute} onClick={() => setMute(value => !value)}>{mute ? 'Sound is off' : 'Sound is on'}</button>
       </div>
+
+      {stage <= 0 && (
+        <>
+          <div className="stagebox"><div className="hold"><GiftParcel wrap={wrap} items={gift ? design.wrap.items : previewWrap.items} urls={gift ? urls : {}} /></div></div>
+          <h1 className="d">{notDrawn ? 'Names have not been drawn yet.' : unlocked && giftState === 'wrapping' ? 'Yours is still being wrapped.' : unlocked ? "It's time." : 'Someone has a little something for you.'}</h1>
+          <p>{unlocked ? (giftState === 'ready' ? 'Find somewhere comfortable first.' : 'Your letter is not on this device yet.') : 'The ribbon comes loose when the room opens. Your letter is not sent here before then.'}</p>
+          {!unlocked && !notDrawn && <Countdown remaining={remaining} />}
+          {unlocked && giftState === 'ready' && <button className="btn primary" onClick={() => void beginOpen()}>Untie the ribbon</button>}
+        </>
+      )}
+
+      {stage === 1 && gift && (
+        <>
+          <div className="stagebox"><div className={`hold untie ${pull >= 1 ? 'loose' : ''}`} style={{ ['--p' as string]: String(pull) }}
+            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); sound('ribbon'); }}
+            onPointerMove={event => { if (event.buttons) setPull(value => { const next = Math.min(1, value + Math.abs(event.movementY) / 140); pullRef.current = next; return next; }); }}
+            onPointerUp={() => { if (pullRef.current > 0.6) { pullRef.current = 1; setPull(1); window.setTimeout(() => { setStage(2); saveStage(roomId, userId, 2); }, calm() ? 200 : 900); } else { pullRef.current = 0; setPull(0); } }}>
+
+            <GiftParcel wrap={wrap} items={design.wrap.items} urls={urls} />
+          </div></div>
+          <h1 className="d">Pull the ribbon</h1>
+          <p>Drag either end down until the bow gives.</p>
+          <button className="btn secondary" onClick={() => { pullRef.current = 1; setPull(1); sound('ribbon'); window.setTimeout(() => { setStage(2); saveStage(roomId, userId, 2); }, calm() ? 200 : 900); }}>Untie it for me</button>
+        </>
+      )}
+
+      {stage === 2 && gift && (
+        <>
+          <div className="stagebox" ref={tearHost}>
+            <TearPaper wrap={wrap} items={design.wrap.items} cardId={design.cardId} title={title} calm={calm()} onSound={() => sound('tear')} onDone={() => { setStage(3); saveStage(roomId, userId, 3); sound('reveal'); }} />
+          </div>
+          <h1 className="d">Now the paper</h1>
+          <p>Drag across it to tear, or tap to pull off a piece.</p>
+          <button className="btn secondary" onClick={() => unwrapTear(tearHost.current?.querySelector('.hold') ?? null)}>Unwrap it for me</button>
+        </>
+      )}
+
+      {stage === 3 && gift && (
+        <>
+          <div className="stagebox"><div className="hold out"><CardCover cardId={design.cardId} title={title} /></div></div>
+          <h1 className="d">There&apos;s something inside for you.</h1>
+          <button className="btn primary" onClick={() => { setStage(4); saveStage(roomId, userId, 4); }}>Open your letter</button>
+        </>
+      )}
+
+      {stage >= 4 && gift && stage < 5 && (
+        <>
+          <div className="reading">
+            <div className="spread">
+              <div className="leaf photo"><div className="leaf-in">{gift.photoUrl ? <div className="snap"><img src={gift.photoUrl} alt="A shared memory" /></div> : <div className="plate"><CardCover cardId={design.cardId} title={title} /></div>}</div></div>
+              <div className="leaf letter"><div className="leaf-in" style={{ ['--ac' as string]: CARD[design.cardId]?.accent }}>
+                <div className="leaf-t" style={{ color: CARD[design.cardId]?.accent }}>{title}</div>
+                <div className="leaf-b" style={{ fontFamily: font.family, color: ink, fontSize: `${(letterSize(gift.letter.length) * font.scale).toFixed(2)}cqw` }}>{gift.letter}</div>
+                <DecorLayer items={design.items} urls={urls} edit={false} selected={-1} layer="read" />
+              </div></div>
+            </div>
+          </div>
+          {gift.audioUrl && <audio controls src={gift.audioUrl} />}
+          <div className="row mid">
+            <button className="btn secondary" onClick={() => setStage(4)}>Read again</button>
+            <button className="btn secondary" onClick={() => { setStage(wrap.ribbon === 'none' ? 2 : 1); setPull(0); setTurned(false); }}>Replay the opening</button>
+            <button className="btn secondary" onClick={saveImage}>Save as image</button>
+            <button className="btn primary" onClick={() => setStage(5)}>Who was it from?</button>
+          </div>
+        </>
+      )}
+
+      {stage >= 5 && gift && (
+        <div className={`flip namecard ${turned ? 'turned' : ''}`}>
+          <div className="flip-in">
+            <div className="face front" aria-hidden={turned}>
+              <form className="guess" onSubmit={event => { event.preventDefault(); void revealSender(); }}>
+                <p>Who do you think it was from?</p>
+                <input className="guess-name" value={guess} maxLength={60} placeholder="Type a name" aria-label="Who do you think it was from?" onChange={e => setGuess(e.target.value)} />
+                <button className="btn primary" type="submit">Turn the card</button>
+              </form>
+            </div>
+            <div className="face back" aria-hidden={!turned}>
+              <div className="signed">
+                <p>With love from</p>
+                <h1 className="d">{sender || '…'}</h1>
+                <p>your Secret Santa</p>
+                {guess && <p className="guessed">{hit ? 'You guessed it.' : `You guessed ${guess}.`}</p>}
+              </div>
+            </div>
+          </div>
+          {turned && <div className="row mid"><button className="btn secondary" onClick={() => setStage(4)}>Back to the letter</button>{onBack && <button className="btn primary" onClick={onBack}>Back to the room</button>}</div>}
+        </div>
+      )}
+
+      {turned && hit && Array.from({ length: 12 }, (_, i) => <i key={i} className="spark" style={{ ['--i' as string]: i }} />)}
+      {error && <p role="alert" className="alert">{error}</p>}
+      {status && <p className="fine">{status.openedCount} of {status.totalGifts} gifts opened</p>}
     </main>
   );
 }

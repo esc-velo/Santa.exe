@@ -19,6 +19,19 @@ import type {
   SenderProfile,
 } from './types';
 
+let cachedRevealRegion: string | undefined;
+let cachedRevealClient: DynamoDBDocumentClient | undefined;
+
+function getSharedRevealClient(region: string): DynamoDBDocumentClient {
+  if (!cachedRevealClient || cachedRevealRegion !== region) {
+    cachedRevealRegion = region;
+    cachedRevealClient = DynamoDBDocumentClient.from(
+      new DynamoDBClient({ region })
+    );
+  }
+  return cachedRevealClient;
+}
+
 export function createDynamoRevealRepository(options: {
   tableName: string;
   region?: string;
@@ -27,11 +40,7 @@ export function createDynamoRevealRepository(options: {
   const region =
     options.region ?? process.env.AWS_REGION ?? 'ap-south-1';
 
-  const client =
-    options.client ??
-    DynamoDBDocumentClient.from(
-      new DynamoDBClient({ region })
-    );
+  const client = options.client ?? getSharedRevealClient(region);
 
   const tableName = options.tableName;
 
@@ -113,6 +122,8 @@ export function createDynamoRevealRepository(options: {
         audioMime: item.audioMime ?? null,
         status: item.status,
         sealedAt: item.sealedAt ?? null,
+        // Optional design from the santa.exe redesign. Absent on older sealed cards.
+        design: item.design ?? null,
       };
     },
 

@@ -18,6 +18,8 @@ export interface RevealCard {
   audioMime: string | null;
   status: "DRAFT" | "SEALED";
   sealedAt: string | null;
+  /** Optional v1 design. Returned only after the server unlocks the gift. */
+  design?: unknown;
 }
 
 export interface OpeningRecord {

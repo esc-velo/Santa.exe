@@ -48,7 +48,6 @@ export function WishlistPanel({ roomId, onSaved }: { roomId: string; onSaved?: (
     } catch (err) {
       setError(errorText(err));
       if (err instanceof WishlistError && err.status === 409) {
-        // Re-check the phase without discarding unsaved text if the host drew meanwhile.
         await load(false).catch(() => undefined);
       }
     }
@@ -56,26 +55,28 @@ export function WishlistPanel({ roomId, onSaved }: { roomId: string; onSaved?: (
   }
 
   const editable = status?.room.phase === 'LOBBY';
-  return <section className="mx-auto mb-5 max-w-2xl rounded-3xl border border-line bg-paper p-6 text-ink shadow-sm" aria-labelledby="wishlist-title">
-    <h2 id="wishlist-title" className="font-serif text-2xl">Your wishlist</h2>
-    <p className="mt-1 text-sm text-muted">Add at least one wish before the draw. Your wishes are private.</p>
-    {loading && <p role="status" className="mt-3">Loading wishlist…</p>}
-    {error && <p role="alert" className="mt-3 text-sm text-berry">{error}</p>}
-    {message && <p role="status" className="mt-3 text-sm text-pine">{message}</p>}
-    {status && <>
-      <form onSubmit={save} className="mt-4 space-y-3">
-        <label htmlFor="my-wishlist" className="block text-sm font-semibold">One wish per line</label>
-        <textarea id="my-wishlist" value={text} onChange={e => setText(e.target.value)} rows={4}
-          disabled={!editable || saving} className="w-full rounded-xl border border-line bg-white p-3 disabled:opacity-70"
-          placeholder="A handwritten note&#10;Chocolate" />
-        {editable ? <button type="submit" disabled={saving} className="rounded-xl bg-pine px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save wishlist'}</button>
-          : <p className="text-sm text-muted">The draw has started, so wishlists are now read-only.</p>}
-      </form>
-      <div className="mt-5 border-t border-line pt-4">
-        <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Wishlist status</h3>
-          <button type="button" disabled={saving} onClick={() => { setError(''); void load(false).catch(err => setError(errorText(err))); }} className="text-sm text-pine underline">Refresh</button></div>
-        <ul className="mt-2 space-y-1 text-sm">{status.members.filter(member => member.status === 'ACTIVE').map(member => <li key={member.userId} className="flex justify-between gap-4"><span>{member.displayName}{member.userId === status.me.userId ? ' (you)' : ''}</span><span>{member.wishlistReady ? 'Ready ✓' : 'Not ready yet'}</span></li>)}</ul>
-      </div>
-    </>}
-  </section>;
+  return (
+    <section className="note" aria-labelledby="wishlist-title">
+      <h2 id="wishlist-title" className="d">Your wishlist</h2>
+      <p>Add at least one wish before the draw. Your wishes are private.</p>
+      {loading && <p role="status">Loading wishlist…</p>}
+      {error && <p role="alert" className="alert">{error}</p>}
+      {message && <p role="status" className="fine">{message}</p>}
+      {status && <>
+        <form onSubmit={save}>
+          <label className="field" htmlFor="my-wishlist">One wish per line</label>
+          <textarea id="my-wishlist" value={text} onChange={e => setText(e.target.value)} rows={4}
+            disabled={!editable || saving} style={{ width: '100%', marginTop: 6, minHeight: 120, padding: 12, border: '1px solid #b9a486', borderRadius: 6, background: '#fffdf8' }}
+            placeholder={'A handwritten note\nChocolate'} />
+          {editable ? <button type="submit" disabled={saving} className="btn primary" style={{ marginTop: 12 }}>{saving ? 'Saving…' : 'Save wishlist'}</button>
+            : <p className="fine">The draw has started, so wishlists are now read-only.</p>}
+        </form>
+        <div style={{ marginTop: 18 }}>
+          <div className="row" style={{ justifyContent: 'space-between' }}><h3>Wishlist status</h3>
+            <button type="button" disabled={saving} onClick={() => { setError(''); void load(false).catch(err => setError(errorText(err))); }} className="link">Refresh</button></div>
+          <ul style={{ padding: 0, listStyle: 'none' }}>{status.members.filter(member => member.status === 'ACTIVE').map(member => <li key={member.userId} className="row" style={{ justifyContent: 'space-between' }}><span>{member.displayName}{member.userId === status.me.userId ? ' (you)' : ''}</span><span>{member.wishlistReady ? 'Ready ✓' : 'Not ready yet'}</span></li>)}</ul>
+        </div>
+      </>}
+    </section>
+  );
 }

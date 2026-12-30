@@ -36,8 +36,8 @@ export function validateUploadParams(
   contentType: unknown,
   sizeBytes: unknown
 ): string | null {
-  if (mediaKind !== 'photo' && mediaKind !== 'audio') {
-    return 'mediaKind must be "photo" or "audio".';
+  if (mediaKind !== 'photo' && mediaKind !== 'audio' && mediaKind !== 'decor') {
+    return 'mediaKind must be "photo", "audio", or "decor".';
   }
   if (typeof contentType !== 'string') {
     return 'contentType is required.';
@@ -46,12 +46,12 @@ export function validateUploadParams(
     return 'sizeBytes must be a positive number.';
   }
 
-  if (mediaKind === 'photo') {
+  if (mediaKind === 'photo' || mediaKind === 'decor') {
     if (!ALLOWED_PHOTO_TYPES.has(contentType)) {
-      return 'Photo must be JPEG, PNG, or WebP.';
+      return mediaKind === 'decor' ? 'Picture must be JPEG, PNG, or WebP.' : 'Photo must be JPEG, PNG, or WebP.';
     }
     if (sizeBytes > PHOTO_MAX_BYTES) {
-      return 'Photo must be 5 MB or smaller.';
+      return mediaKind === 'decor' ? 'Picture must be 5 MB or smaller.' : 'Photo must be 5 MB or smaller.';
     }
   } else {
     if (!ALLOWED_AUDIO_TYPES.has(contentType)) {
@@ -68,8 +68,8 @@ export function validateUploadedObject(
   meta: ObjectMetadata,
   mediaKind: MediaKind
 ): string | null {
-  const allowed = mediaKind === 'photo' ? ALLOWED_PHOTO_TYPES : ALLOWED_AUDIO_TYPES;
-  const maxBytes = mediaKind === 'photo' ? PHOTO_MAX_BYTES : AUDIO_MAX_BYTES;
+  const allowed = mediaKind === 'audio' ? ALLOWED_AUDIO_TYPES : ALLOWED_PHOTO_TYPES;
+  const maxBytes = mediaKind === 'audio' ? AUDIO_MAX_BYTES : PHOTO_MAX_BYTES;
 
   if (!allowed.has(meta.contentType)) {
     return `Uploaded ${mediaKind} has an unsupported content type.`;

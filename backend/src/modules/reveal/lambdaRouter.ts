@@ -1,6 +1,7 @@
 
 import {
   getGift,
+  getWrapPreview,
   openGift,
   getSignature,
 } from './handlers';
@@ -35,6 +36,7 @@ function toResponse(result: ApiResult): HttpApiResponse {
 /**
  * Handles:
  * GET  /rooms/{id}/me/gift
+ * GET  /rooms/{id}/me/wrap
  * POST /rooms/{id}/me/open
  * GET  /rooms/{id}/me/signature
  *
@@ -54,7 +56,7 @@ export async function handleRevealEvent(
     '';
 
   const match = path.match(
-    /^\/rooms\/([^/]+)\/me\/(gift|open|signature)$/
+    /^\/rooms\/([^/]+)\/me\/(gift|wrap|open|signature)$/
   );
 
   if (!match) return null;
@@ -89,6 +91,12 @@ export async function handleRevealEvent(
   if (action === 'gift' && method === 'GET') {
     return toResponse(
       await getGift(resolvedDeps, roomId, sub)
+    );
+  }
+
+  if (action === 'wrap' && method === 'GET') {
+    return toResponse(
+      await getWrapPreview(resolvedDeps, roomId, sub)
     );
   }
 

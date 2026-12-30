@@ -2,8 +2,15 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import type { Invite, Member, Room, RoomsRepository } from './types';
 
+let cachedRoomsClient: DynamoDBDocumentClient | undefined;
+
+function getSharedRoomsClient(): DynamoDBDocumentClient {
+  cachedRoomsClient ??= DynamoDBDocumentClient.from(new DynamoDBClient({}));
+  return cachedRoomsClient;
+}
+
 /** Atomic writes protect room capacity, membership and phase against concurrent requests. */
-export function createDynamoRoomsRepository(tableName: string, client = DynamoDBDocumentClient.from(new DynamoDBClient({}))): RoomsRepository {
+export function createDynamoRoomsRepository(tableName: string, client = getSharedRoomsClient()): RoomsRepository {
   const key = (roomId: string, sk: string) => ({ PK: `ROOM#${roomId}`, SK: sk });
   const conditional = (err: unknown) => err instanceof Error && (err.name === 'TransactionCanceledException' || err.name === 'ConditionalCheckFailedException');
   const get = async <T>(Key: Record<string, string>) => (await client.send(new GetCommand({ TableName: tableName, Key, ConsistentRead: true }))).Item as T | undefined;

@@ -1,5 +1,7 @@
+import type { GiftDesign } from '../../design/giftDesign';
+
 export type CardStatus = 'DRAFT' | 'SEALED';
-export type MediaKind = 'photo' | 'audio';
+export type MediaKind = 'photo' | 'audio' | 'decor';
 
 /**
  * Matches DynamoDB item:
@@ -23,6 +25,7 @@ export interface CardRecord {
   version: number;
   updatedAt: string;
   sealedAt: string | null;
+  design?: GiftDesign | null;
 }
 
 export interface DraftResponse {
@@ -31,6 +34,7 @@ export interface DraftResponse {
   recipientWishlist: string | null;
   /** Preview URL supplied by the server (or local data URL in mock mode). */
   photoPreviewUrl?: string | null;
+  decorPreviewUrls?: Record<string, string>;
 }
 
 export interface SaveDraftRequest {
@@ -40,6 +44,7 @@ export interface SaveDraftRequest {
   promptUsed: string | null;
   pendingPhotoKey: string | null;
   photoMime: string | null;
+  design?: GiftDesign | null;
 }
 
 export interface UploadRequest {

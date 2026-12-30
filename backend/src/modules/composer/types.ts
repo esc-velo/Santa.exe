@@ -1,5 +1,7 @@
+import type { StoredGiftDesign } from './design';
+
 export type CardStatus = 'DRAFT' | 'SEALED';
-export type MediaKind = 'photo' | 'audio';
+export type MediaKind = 'photo' | 'audio' | 'decor';
 
 /**
  * Matches DynamoDB item:
@@ -23,6 +25,8 @@ export interface CardRecord {
   version: number;
   updatedAt: string;
   sealedAt: string | null;
+  /** Optional v1 design. Missing on cards created before the santa.exe redesign. */
+  design?: StoredGiftDesign | null;
 }
 
 export interface ActiveAssignment {
@@ -38,9 +42,21 @@ export interface ObjectMetadata {
   contentType: string;
 }
 
+export interface AssignmentLookupOptions {
+  /**
+   * When false, skip the recipient MEMBER# lookup.
+   * Seal only needs assignment identity, not display name or wishlist.
+   */
+  includeRecipientProfile?: boolean;
+}
+
 export interface ComposerRepository {
   /** Resolves Person 2's SK = ASSIGN#GIVER#<giverId> */
-  getActiveAssignment(roomId: string, giverId: string): Promise<ActiveAssignment | null>;
+  getActiveAssignment(
+    roomId: string,
+    giverId: string,
+    options?: AssignmentLookupOptions
+  ): Promise<ActiveAssignment | null>;
   /** Reads SK = CARD#<assignmentId> */
   getCard(roomId: string, assignmentId: string): Promise<CardRecord | null>;
   /**

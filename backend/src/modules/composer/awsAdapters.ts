@@ -16,6 +16,7 @@ import {
   cardPartitionKey,
   cardSortKey,
   type ActiveAssignment,
+  type AssignmentLookupOptions,
   type CardRecord,
   type ComposerRepository,
   type MediaStorage,
@@ -37,21 +38,52 @@ function isS3NotFound(err: unknown): boolean {
   return e.name === 'NotFound' || e.name === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404;
 }
 
+let cachedDocRegion: string | undefined;
+let cachedDocClient: DynamoDBDocumentClient | undefined;
+let cachedS3Region: string | undefined;
+let cachedS3Client: S3Client | undefined;
+
+function resolveRegion(region?: string): string {
+  return region ?? process.env.AWS_REGION ?? 'ap-south-1';
+}
+
+/** Reuse one DynamoDB document client per region across warm Lambda invocations. */
+export function getSharedComposerDocClient(region?: string): DynamoDBDocumentClient {
+  const resolvedRegion = resolveRegion(region);
+  if (!cachedDocClient || cachedDocRegion !== resolvedRegion) {
+    cachedDocRegion = resolvedRegion;
+    cachedDocClient = DynamoDBDocumentClient.from(
+      new DynamoDBClient({ region: resolvedRegion }),
+      { marshallOptions: { removeUndefinedValues: false } }
+    );
+  }
+  return cachedDocClient;
+}
+
+/** Reuse one S3 client per region across warm Lambda invocations. */
+export function getSharedComposerS3Client(region?: string): S3Client {
+  const resolvedRegion = resolveRegion(region);
+  if (!cachedS3Client || cachedS3Region !== resolvedRegion) {
+    cachedS3Region = resolvedRegion;
+    cachedS3Client = new S3Client({ region: resolvedRegion });
+  }
+  return cachedS3Client;
+}
+
 export function createDynamoComposerRepository(options: {
   tableName: string;
   region?: string;
   client?: DynamoDBDocumentClient;
 }): ComposerRepository {
-  const docClient =
-    options.client ??
-    DynamoDBDocumentClient.from(
-      new DynamoDBClient({ region: options.region ?? process.env.AWS_REGION ?? 'ap-south-1' }),
-      { marshallOptions: { removeUndefinedValues: false } }
-    );
+  const docClient = options.client ?? getSharedComposerDocClient(options.region);
   const { tableName } = options;
 
   return {
-    async getActiveAssignment(roomId: string, giverId: string): Promise<ActiveAssignment | null> {
+    async getActiveAssignment(
+      roomId: string,
+      giverId: string,
+      options?: AssignmentLookupOptions
+    ): Promise<ActiveAssignment | null> {
       const pk = cardPartitionKey(roomId);
       const assignRes = await docClient.send(
         new GetCommand({
@@ -78,7 +110,8 @@ export function createDynamoComposerRepository(options: {
       // If Person 2 didn't copy recipientName/wishlist onto the assignment record, fetch from MEMBER#
       let recipientName = assign.recipientName;
       let recipientWishlist = assign.recipientWishlist ?? null;
-      if (!recipientName) {
+      const includeRecipientProfile = options?.includeRecipientProfile !== false;
+      if (includeRecipientProfile && !recipientName) {
         const memberRes = await docClient.send(
           new GetCommand({
             TableName: tableName,
@@ -96,7 +129,7 @@ export function createDynamoComposerRepository(options: {
         assignmentId: assign.assignmentId,
         giverId: assign.giverId,
         recipientId: assign.recipientId,
-        recipientName,
+        recipientName: recipientName ?? '',
         recipientWishlist,
       };
     },
@@ -185,9 +218,7 @@ export function createS3MediaStorage(options: {
   region?: string;
   client?: S3Client;
 }): MediaStorage {
-  const s3 =
-    options.client ??
-    new S3Client({ region: options.region ?? process.env.AWS_REGION ?? 'ap-south-1' });
+  const s3 = options.client ?? getSharedComposerS3Client(options.region);
   const { bucketName } = options;
 
   return {

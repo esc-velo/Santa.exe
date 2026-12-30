@@ -1,18 +1,7 @@
-import { getSessionToken } from "../../composer/composerApi";
-import type { GiftResult, RevealGift, RevealSignature, RevealStatus } from "../types";
-
-let cachedUserId = "local";
-
-function decodeSub(token: string): string | null {
-  try {
-    const payload = token.split(".")[1]?.replace(/-/g, "+").replace(/_/g, "/");
-    if (!payload) return null;
-    const parsed = JSON.parse(atob(payload)) as { sub?: unknown };
-    return typeof parsed.sub === "string" && parsed.sub ? parsed.sub : null;
-  } catch {
-    return null;
-  }
-}
+import { getSessionToken, peekMockDraft, USE_MOCK } from "../../composer/composerApi";
+import type { GiftResult, RevealGift, RevealSignature, RevealStatus, WrapPreview } from "../types";
+import { readRevealStage, saveRevealStage } from "../revealStage";
+import { defaultDesign } from "../../../design/giftDesign";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
 
@@ -22,8 +11,8 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.
  * shows a clear error instead of silently serving fake data.
  */
 const MOCK =
-  !API_BASE_URL &&
-  (import.meta.env.DEV || new URLSearchParams(window.location.search).has("demo"));
+  USE_MOCK ||
+  (!API_BASE_URL && import.meta.env.DEV);
 
 export class RevealApiError extends Error {
   constructor(public status: number, message: string, public code?: string) {
@@ -36,8 +25,6 @@ async function apiRequest<T>(roomId: string, path: string, method = "GET"): Prom
 
   const token = await getSessionToken();
   if (!token) throw new RevealApiError(401, "Please sign in again.");
-  const sub = decodeSub(token);
-  if (sub) cachedUserId = sub;
 
   const response = await fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(roomId)}${path}`, {
     method,
@@ -67,6 +54,8 @@ const demoGift = (): RevealGift => ({
   photoUrl: null,
   audioUrl: null,
   opened: demoOpened,
+  design: null,
+  decorUrls: {},
 });
 
 // ---------------------------------------------------------------------------
@@ -104,9 +93,59 @@ export async function getRevealStatus(roomId: string): Promise<RevealStatus> {
   };
 }
 
+export async function getMyWrapPreview(roomId: string): Promise<WrapPreview> {
+  if (MOCK) {
+    const saved = peekMockDraft(roomId);
+    const wrap = saved?.card.status === "SEALED" ? saved.card.design?.wrap ?? defaultDesign().wrap : defaultDesign().wrap;
+    return {
+      sealed: saved?.card.status === "SEALED",
+      wrap: {
+        paper: wrap.paper,
+        ribbon: wrap.ribbon,
+        color: wrap.color,
+        tag: wrap.tag,
+        tape: wrap.tape,
+        words: wrap.words,
+        to: "For you",
+        from: "From me",
+        items: (wrap.items ?? []).filter((item) => item.t === "img" || item.t === "txt").map((item) => ({
+          id: item.id,
+          t: item.t as "img" | "txt",
+          v: item.v,
+          x: item.x,
+          y: item.y,
+          s: item.s,
+          r: item.r,
+          ...(item.c ? { c: item.c } : {}),
+        })),
+      },
+    };
+  }
+
+  return apiRequest<WrapPreview>(roomId, "/me/wrap");
+}
+
 export async function getMyGift(roomId: string): Promise<GiftResult> {
   if (MOCK) {
-    return Date.now() < DEMO_REVEAL_AT ? { kind: "locked" } : { kind: "ready", gift: demoGift() };
+    if (Date.now() < DEMO_REVEAL_AT) return { kind: "locked" };
+    const saved = peekMockDraft(roomId);
+    if (saved?.card.status === "SEALED") {
+      return {
+        kind: "ready",
+        gift: {
+          assignmentId: saved.card.assignmentId,
+          title: saved.card.title,
+          letter: saved.card.letter,
+          photoUrl: saved.photoPreviewUrl,
+          audioUrl: null,
+          opened: demoOpened,
+          design: saved.card.design ?? null,
+          decorUrls: saved.decorUrls ?? {},
+        },
+      };
+    }
+    if (saved && (saved.card.title || saved.card.letter)) return { kind: "wrapping" };
+    return { kind: "ready", gift: demoGift() };
   }
 
   try {
@@ -140,21 +179,10 @@ export async function getMySignature(roomId: string): Promise<RevealSignature> {
 // Purely cosmetic: the server decides what the person may actually see.
 // Namespaced by room AND user so two accounts on one laptop never share state.
 // ---------------------------------------------------------------------------
-const stageKey = (roomId: string) => `coatloop:reveal:${roomId}:${cachedUserId}`;
-
-export function readStage(roomId: string): number {
-  try {
-    const n = Number(localStorage.getItem(stageKey(roomId)));
-    return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
-  } catch {
-    return 0;
-  }
+export function readStage(roomId: string, userId: string): number {
+  return readRevealStage(roomId, userId);
 }
 
-export function saveStage(roomId: string, stage: number) {
-  try {
-    localStorage.setItem(stageKey(roomId), String(Math.max(readStage(roomId), stage)));
-  } catch {
-    // Private mode: the page still works, it just cannot resume mid-way.
-  }
+export function saveStage(roomId: string, userId: string, stage: number) {
+  saveRevealStage(roomId, userId, stage);
 }

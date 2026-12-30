@@ -63,6 +63,7 @@ interface MockStoreEntry {
   photoPreviewUrl: string | null;
   /** Tracks whether the pending mock upload actually completed. */
   uploadedKeys: string[];
+  decorUrls: Record<string, string>;
 }
 
 const MOCK_ACTIVE_ASSIGNMENT = 'mock-assign-1';
@@ -94,6 +95,7 @@ function createBlankCard(roomId: string): CardRecord {
     version: 0,
     updatedAt: new Date().toISOString(),
     sealedAt: null,
+    design: null,
   };
 }
 
@@ -112,7 +114,19 @@ function readMockEntry(roomId: string): MockStoreEntry {
     recipientWishlist: MOCK_RECIPIENT_WISHLIST,
     photoPreviewUrl: null,
     uploadedKeys: [],
+    decorUrls: {},
   };
+}
+
+/** Local preview only. Returns the saved mock draft when one exists. */
+export function peekMockDraft(roomId: string): MockStoreEntry | null {
+  if (!USE_MOCK) return null;
+  try {
+    const raw = localStorage.getItem(mockStorageKey(roomId));
+    return raw ? (JSON.parse(raw) as MockStoreEntry) : null;
+  } catch {
+    return null;
+  }
 }
 
 function writeMockEntry(roomId: string, entry: MockStoreEntry): void {
@@ -156,6 +170,7 @@ export async function getDraft(roomId: string): Promise<DraftResponse> {
     recipientName: entry.recipientName,
     recipientWishlist: entry.recipientWishlist,
     photoPreviewUrl: entry.photoPreviewUrl,
+    decorPreviewUrls: entry.decorUrls ?? {},
   };
 }
 
@@ -193,6 +208,7 @@ export async function saveDraft(roomId: string, body: SaveDraftRequest): Promise
     promptUsed: body.promptUsed,
     pendingPhotoKey: body.pendingPhotoKey,
     photoMime: body.pendingPhotoKey ? body.photoMime : null,
+    design: body.design === undefined ? entry.card.design ?? null : body.design,
     version: entry.card.version + 1,
     updatedAt: new Date().toISOString(),
   };
@@ -228,7 +244,7 @@ export async function requestUploadUrl(
   if (entry.card.status === 'SEALED') {
     throw new ApiError(409, 'Sealed cards cannot be modified.', 'ALREADY_SEALED');
   }
-  if (body.mediaKind === 'photo') {
+  if (body.mediaKind === 'photo' || body.mediaKind === 'decor') {
     if (!(ALLOWED_PHOTO_TYPES as readonly string[]).includes(body.contentType)) {
       throw new ApiError(400, 'Only JPEG, PNG, and WebP photos are allowed.');
     }
@@ -246,8 +262,8 @@ export async function requestUploadUrl(
     ...entry,
     card: {
       ...entry.card,
-      pendingPhotoKey: objectKey,
-      photoMime: body.contentType,
+      pendingPhotoKey: body.mediaKind === 'photo' ? objectKey : entry.card.pendingPhotoKey,
+      photoMime: body.mediaKind === 'photo' ? body.contentType : entry.card.photoMime,
       updatedAt: new Date().toISOString(),
     },
   });
@@ -309,10 +325,12 @@ export async function uploadFileToPresignedUrl(
   const dataUrl = file.size <= 1.5 * 1024 * 1024 ? await fileToDataUrl(file) : null;
   const entry = readMockEntry(roomId);
   const uploadedKeys = Array.from(new Set([...entry.uploadedKeys, objectKey]));
+  const isCover = entry.card.pendingPhotoKey === objectKey;
   writeMockEntry(roomId, {
     ...entry,
     uploadedKeys,
-    photoPreviewUrl: dataUrl,
+    photoPreviewUrl: isCover ? dataUrl : entry.photoPreviewUrl,
+    decorUrls: isCover || !dataUrl ? entry.decorUrls ?? {} : { ...(entry.decorUrls ?? {}), [objectKey]: dataUrl },
   });
 
   await delay(140);

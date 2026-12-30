@@ -107,6 +107,7 @@ describe('shared Lambda routing', () => {
 
   it.each([
     ['GET', '/rooms/r/me/gift'],
+    ['GET', '/rooms/r/me/wrap'],
     ['POST', '/rooms/r/me/open'],
     ['GET', '/rooms/r/me/signature'],
   ])('routes %s %s to Reveal', async (method, path) => {

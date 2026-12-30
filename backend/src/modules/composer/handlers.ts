@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseGiftDesign, pictureKeys } from './design';
 import type { ApiResult, CardRecord, ComposerDeps, MediaKind } from './types';
 import {
   buildObjectKey,
@@ -9,6 +10,40 @@ import {
 
 const UPLOAD_URL_TTL_SECONDS = 300; // 5 minutes
 const PREVIEW_URL_TTL_SECONDS = 300; // 5 minutes
+/** Bound HeadObject fan-out so a fully decorated card cannot open 49 S3 calls at once. */
+export const SEAL_S3_CONCURRENCY = 6;
+
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        results[index] = await mapper(items[index], index);
+      }
+    })
+  );
+  return results;
+}
+
+function uniqueKeys(keys: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const key of keys) {
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(key);
+  }
+  return unique;
+}
 
 function blankCard(
   roomId: string,
@@ -34,7 +69,20 @@ function blankCard(
     version: 0,
     updatedAt: nowIso,
     sealedAt: null,
+    design: null,
   };
+}
+
+async function decorPreviewUrls(
+  card: CardRecord,
+  deps: ComposerDeps
+): Promise<Record<string, string>> {
+  const urls: Record<string, string> = {};
+  if (!deps.storage.createPresignedGetUrl) return urls;
+  for (const key of pictureKeys(card.design ?? null)) {
+    urls[key] = await deps.storage.createPresignedGetUrl(key, PREVIEW_URL_TTL_SECONDS);
+  }
+  return urls;
 }
 
 function errorResponse(statusCode: number, message: string, code?: string): ApiResult {
@@ -74,6 +122,7 @@ export async function getDraft(
       recipientName: assignment.recipientName,
       recipientWishlist: assignment.recipientWishlist,
       photoPreviewUrl,
+      decorPreviewUrls: await decorPreviewUrls(card, deps),
     },
   };
 }
@@ -93,6 +142,7 @@ export async function saveDraft(
       promptUsed?: unknown;
       pendingPhotoKey?: unknown;
       photoMime?: unknown;
+      design?: unknown;
     };
   },
   deps: ComposerDeps
@@ -136,6 +186,14 @@ export async function saveDraft(
     nextPhotoMime = typeof input.body.photoMime === 'string' ? input.body.photoMime : nextPhotoMime;
   }
 
+  // Design is optional. Omitting it keeps the stored design so older clients cannot wipe it.
+  let nextDesign = existing?.design ?? null;
+  if (input.body.design !== undefined) {
+    const parsed = parseGiftDesign(input.body.design, expectedPrefix);
+    if (typeof parsed === 'string') return errorResponse(400, parsed, 'INVALID_DESIGN');
+    if (parsed) nextDesign = parsed;
+  }
+
   const nowIso = (deps.now ?? (() => new Date()))().toISOString();
   const expectedVersion = existing?.version ?? 0;
 
@@ -147,6 +205,7 @@ export async function saveDraft(
     promptUsed: typeof input.body.promptUsed === 'string' ? input.body.promptUsed : null,
     pendingPhotoKey: nextPendingKey,
     photoMime: nextPhotoMime,
+    design: nextDesign,
     version: expectedVersion + 1,
     updatedAt: nowIso,
   };
@@ -223,6 +282,7 @@ export async function createUploadUrl(
 
   const updated: CardRecord = {
     ...baseCard,
+    // Decor uploads must not replace the cover photo key.
     pendingPhotoKey: mediaKind === 'photo' ? objectKey : baseCard.pendingPhotoKey,
     photoMime: mediaKind === 'photo' ? contentType : baseCard.photoMime,
     audioKey: mediaKind === 'audio' ? objectKey : baseCard.audioKey,
@@ -266,7 +326,9 @@ export async function sealCard(
   },
   deps: ComposerDeps
 ): Promise<ApiResult> {
-  const assignment = await deps.repo.getActiveAssignment(input.roomId, input.userId);
+  const assignment = await deps.repo.getActiveAssignment(input.roomId, input.userId, {
+    includeRecipientProfile: false,
+  });
   if (!assignment) {
     return errorResponse(403, 'You do not have an active assignment in this room.', 'NO_ASSIGNMENT');
   }
@@ -283,6 +345,14 @@ export async function sealCard(
   if (!existing) {
     return errorResponse(400, 'Please write a title and letter before sealing.');
   }
+  if (
+    existing.roomId !== input.roomId ||
+    existing.assignmentId !== assignment.assignmentId ||
+    existing.giverId !== input.userId ||
+    existing.recipientId !== assignment.recipientId
+  ) {
+    return errorResponse(403, 'This card does not belong to your current assignment.', 'INVALID_CARD');
+  }
   if (existing.status === 'SEALED') {
     return errorResponse(409, 'This card is already sealed.', 'ALREADY_SEALED');
   }
@@ -290,11 +360,29 @@ export async function sealCard(
     return errorResponse(400, 'Please add both a title and a letter before sealing.');
   }
 
-  // Verify the actual object in S3 before sealing so a broken upload can never be sealed
+  const expectedPrefix = `rooms/${input.roomId}/${assignment.assignmentId}/`;
+  const decorKeys = pictureKeys(existing.design ?? null);
+  for (const key of decorKeys) {
+    if (!key.startsWith(expectedPrefix)) {
+      return errorResponse(403, 'A picture does not belong to this gift.', 'INVALID_KEY');
+    }
+  }
+  if (existing.pendingPhotoKey && !existing.pendingPhotoKey.startsWith(expectedPrefix)) {
+    return errorResponse(403, 'Photo key does not belong to this assignment.', 'INVALID_KEY');
+  }
+
+  // Verify uploaded objects in S3 before sealing. Deduplicate overlapping photo/decor keys
+  // and bound concurrency so validation stays complete without a serial HeadObject chain.
+  const keysToCheck = uniqueKeys([existing.pendingPhotoKey, ...decorKeys]);
+  const metadata = await mapWithConcurrency(keysToCheck, SEAL_S3_CONCURRENCY, (key) =>
+    deps.storage.headObject(key)
+  );
+  const metaByKey = new Map(keysToCheck.map((key, index) => [key, metadata[index]]));
+
   let verifiedPhotoKey = existing.photoKey;
   let verifiedPhotoMime = existing.photoMime;
   if (existing.pendingPhotoKey) {
-    const meta = await deps.storage.headObject(existing.pendingPhotoKey);
+    const meta = metaByKey.get(existing.pendingPhotoKey) ?? null;
     if (!meta) {
       return errorResponse(
         400,
@@ -308,6 +396,15 @@ export async function sealCard(
     }
     verifiedPhotoKey = existing.pendingPhotoKey;
     verifiedPhotoMime = meta.contentType;
+  }
+
+  for (const key of uniqueKeys(decorKeys)) {
+    const meta = metaByKey.get(key) ?? null;
+    if (!meta) {
+      return errorResponse(400, 'A decoration picture did not finish uploading. Please retry or remove it before sealing.', 'MISSING_UPLOAD');
+    }
+    const metaError = validateUploadedObject(meta, 'decor');
+    if (metaError) return errorResponse(400, metaError, 'INVALID_UPLOAD');
   }
 
   const nowIso = (deps.now ?? (() => new Date()))().toISOString();

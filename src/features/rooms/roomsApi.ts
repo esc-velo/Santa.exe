@@ -3,6 +3,7 @@ import type { WishlistStatus } from './wishlistApi';
 
 export interface RoomStatus extends WishlistStatus {
   room: WishlistStatus['room'] & { budget: number; revealAt: string; inviteExpiresAt: string; inviteCode?: string };
+  serverTime?: string;
 }
 export interface CreateRoomInput { roomName: string; displayName: string; budget: number; revealAt: string; inviteExpiresAt: string; wishlist: string[] }
 

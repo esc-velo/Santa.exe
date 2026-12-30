@@ -1,3 +1,5 @@
+import type { GiftDesign } from "../../design/giftDesign";
+
 export type RevealStage = "ENVELOPE" | "LETTER" | "SIGNATURE";
 
 export interface RevealGift {
@@ -8,6 +10,8 @@ export interface RevealGift {
   audioUrl: string | null;
   /** True when the server already has an OPEN# record for this recipient. */
   opened: boolean;
+  design?: GiftDesign | null;
+  decorUrls?: Record<string, string>;
 }
 
 /** Result of asking the server for the caller's gift. */
@@ -27,4 +31,20 @@ export interface RevealStatus {
 
 export interface RevealSignature {
   senderName: string;
+}
+
+/** Wrapping fields the server allows before reveal. */
+export interface WrapPreview {
+  sealed: boolean;
+  wrap: {
+    paper: string;
+    ribbon: string;
+    color: string;
+    tag: boolean;
+    tape: boolean;
+    words: string;
+    to: string;
+    from: string;
+    items: Array<{ id: string; t: 'img' | 'txt'; v: string; x: number; y: number; s: number; r: number; c?: string }>;
+  };
 }
